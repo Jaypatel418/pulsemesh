@@ -5,7 +5,7 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, Legend, CartesianGrid, Responsi
 import { toast } from 'sonner';
 import './App.css';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001';
+const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5001').replace(/\/+$/, '');
 const COLORS = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#dc2626', '#0891b2'];
 
 function AuthForm({ onAuth }) {
@@ -17,13 +17,19 @@ function AuthForm({ onAuth }) {
 
   const submit = async (e) => {
     e.preventDefault();
-    setErr(''); setBusy(true);
+    setErr('');
+    setBusy(true);
     try {
-      const { data } = await axios.post(`${API_URL}/api/${mode}`, { email, password });
+      const { data } = await axios.post(`${API_URL}/api/${mode}`, {
+        email: email.trim(),
+        password,
+      });
       onAuth(data.token, data.email);
     } catch (ex) {
       setErr(ex.response?.data?.error || 'Cannot reach server. Try again in 30s (server may be waking up).');
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -31,11 +37,34 @@ function AuthForm({ onAuth }) {
       <form className="card auth" onSubmit={submit}>
         <h1>📡 PulseMesh</h1>
         <p className="muted">Real-time website health monitor with email alerts</p>
-        <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        <input type="password" placeholder="Password (min 8 chars)" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        <input
+          type="email"
+          placeholder="Email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          required
+        />
+        <input
+          type="password"
+          placeholder="Password (min 8 chars)"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          minLength={8}
+          maxLength={72}
+          required
+        />
         {err && <div className="error">{err}</div>}
-        <button className="btn primary" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Create account'}</button>
-        <button type="button" className="link" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setErr(''); }}>
+        <button className="btn primary" disabled={busy}>
+          {busy ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Create account'}
+        </button>
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            setMode(mode === 'login' ? 'register' : 'login');
+            setErr('');
+          }}
+        >
           {mode === 'login' ? 'New here? Create an account' : 'Have an account? Log in'}
         </button>
       </form>
@@ -63,7 +92,9 @@ function Dashboard({ token, email, onLogout }) {
         axios.get(`${API_URL}/api/pings`, auth),
         axios.get(`${API_URL}/api/incidents`, auth),
       ]);
-      setEndpoints(e.data); setPings(p.data); setIncidents(i.data);
+      setEndpoints(e.data);
+      setPings(p.data);
+      setIncidents(i.data);
     } catch (ex) {
       if (ex.response?.status === 401) return onLogout();
       setLoadError('Cannot reach the backend.');
@@ -72,21 +103,47 @@ function Dashboard({ token, email, onLogout }) {
   }, [token]);
 
   useEffect(() => {
-    load();
-    const socket = io(API_URL, { auth: { token }, transports: ['websocket', 'polling'] });
-    socket.on('connect', () => { setConn('connected'); load(); });
+    let active = true;
+    void (async () => {
+      if (active) await load();
+    })();
+    const socket = io(API_URL, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+
+    socket.on('connect', () => {
+      setConn('connected');
+      load();
+    });
+
     socket.on('disconnect', () => setConn('disconnected'));
-    socket.on('connect_error', () => setConn('disconnected'));
+
+    socket.on('connect_error', (err) => {
+      if (err?.message === 'unauthorized') {
+        onLogout();
+        toast.error('Session expired. Please log in again.');
+      } else {
+        setConn('disconnected');
+      }
+    });
+
     socket.on('ping-result', (p) => setPings((prev) => [p, ...prev].slice(0, 200)));
+
     socket.on('incident-opened', (inc) => {
       setIncidents((prev) => [inc, ...prev.filter((x) => x._id !== inc._id)]);
       toast.error(`🚨 ${inc.endpointName}: ${inc.reason}`);
     });
+
     socket.on('incident-resolved', (inc) => {
       setIncidents((prev) => prev.map((x) => (x._id === inc._id ? inc : x)));
       toast.success(`✅ ${inc.endpointName} recovered`);
     });
-    return () => socket.disconnect();
+
+    return () => {
+      active = false;
+      socket.disconnect();
+    };
     // eslint-disable-next-line
   }, [token]);
 
@@ -94,24 +151,38 @@ function Dashboard({ token, email, onLogout }) {
     e.preventDefault();
     setAdding(true);
     try {
-      await axios.post(`${API_URL}/api/endpoints`, { name, url }, auth);
-      setName(''); setUrl('');
+      await axios.post(`${API_URL}/api/endpoints`, { name: name.trim(), url: url.trim() }, auth);
+      setName('');
+      setUrl('');
       toast.success('Website added. First check runs within 30 seconds.');
       load();
     } catch (ex) {
+      if (ex.response?.status === 401) return onLogout();
       toast.error(ex.response?.data?.error || 'Could not add website');
-    } finally { setAdding(false); }
+    } finally {
+      setAdding(false);
+    }
   };
 
   const removeSite = async (id) => {
     if (!window.confirm('Stop monitoring this website?')) return;
-    try { await axios.delete(`${API_URL}/api/endpoints/${id}`, auth); load(); }
-    catch { toast.error('Delete failed'); }
+    try {
+      await axios.delete(`${API_URL}/api/endpoints/${id}`, auth);
+      load();
+    } catch (ex) {
+      if (ex.response?.status === 401) return onLogout();
+      toast.error(ex.response?.data?.error || 'Delete failed');
+    }
   };
 
   const setMode = async (mode) => {
-    try { await axios.post(`${API_URL}/api/synthetic-test/mode`, { mode }, auth); toast(`Synthetic target set to ${mode}`); }
-    catch { toast.error('Could not change mode'); }
+    try {
+      await axios.post(`${API_URL}/api/synthetic-test/mode`, { mode }, auth);
+      toast(`Synthetic target set to ${mode}`);
+    } catch (ex) {
+      if (ex.response?.status === 401) return onLogout();
+      toast.error(ex.response?.data?.error || 'Could not change mode');
+    }
   };
 
   const statusOf = (ep) => {
@@ -131,8 +202,16 @@ function Dashboard({ token, email, onLogout }) {
   else if (endpoints && statuses.some((x) => x.s === 'unknown')) banner = { cls: 'checking', text: 'Checking systems…' };
   else if (endpoints) banner = { cls: 'bad', text: `${statuses.filter((x) => x.s === 'down' || x.s === 'slow').length} issue(s) detected` };
 
-  const chartData = [...pings].slice(0, 60).reverse()
-    .map((p) => ({ time: new Date(p.timestamp).toLocaleTimeString(), [p.endpointName]: p.latencyMs }));
+  const chartData = [...pings]
+    .slice(0, 60)
+    .reverse()
+    .map((p) => {
+      const d = p.timestamp ? new Date(p.timestamp) : new Date();
+      return {
+        time: isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        [p.endpointName]: p.latencyMs,
+      };
+    });
 
   return (
     <div className="page">
@@ -186,7 +265,7 @@ function Dashboard({ token, email, onLogout }) {
       <div className="card">
         <h3>Latency (ms)</h3>
         <div style={{ height: 260 }}>
-          <ResponsiveContainer>
+          <ResponsiveContainer width="100%" height="100%">
             <LineChart data={chartData}>
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis dataKey="time" tick={{ fontSize: 11 }} />
